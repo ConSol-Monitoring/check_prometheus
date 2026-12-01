@@ -59,6 +59,11 @@ func GenerateStdout(state check_x.State, msg string, collection *check_x.Perform
 	}
 }
 
+// CloseIdleConnections closes idle Prometheus API connections during graceful shutdown.
+func CloseIdleConnections() {
+	helper.CloseIdleConnections()
+}
+
 // This function is intended to parse a check_prometheus cli query and return the state error etc
 // It can be used as a library import
 func Check(args []string) (check_x.State, string, *check_x.PerformanceDataCollection, error) {
