@@ -9,6 +9,7 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/api"
@@ -27,6 +28,11 @@ var Cookies []*http.Cookie
 
 // Verbose flag writes to here
 var Verbose bool
+
+var (
+	transportsMu sync.Mutex
+	transports   = make(map[bool]*http.Transport)
+)
 
 type prometheusInterceptor struct {
 	next http.RoundTripper
@@ -61,13 +67,43 @@ func (i *prometheusInterceptor) RoundTrip(req *http.Request) (*http.Response, er
 	return i.next.RoundTrip(req)
 }
 
+// sharedTransport returns the transport for the requested TLS verification mode.
+// A transport owns its idle connection pool, so it must be shared between checks
+// to allow repeated package invocations to reuse connections.
+func sharedTransport(insecureSkipVerify bool) *http.Transport {
+	transportsMu.Lock()
+	defer transportsMu.Unlock()
+
+	if transport, ok := transports[insecureSkipVerify]; ok {
+		return transport
+	}
+
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: insecureSkipVerify}
+	transports[insecureSkipVerify] = transport
+
+	return transport
+}
+
+// CloseIdleConnections closes idle Prometheus API connections. Call this during
+// graceful shutdown when check_prometheus is used as a long-running package.
+func CloseIdleConnections() {
+	transportsMu.Lock()
+	idleTransports := make([]*http.Transport, 0, len(transports))
+	for _, transport := range transports {
+		idleTransports = append(idleTransports, transport)
+	}
+	transportsMu.Unlock()
+
+	for _, transport := range idleTransports {
+		transport.CloseIdleConnections()
+	}
+}
+
 // NewAPIClientV1 will create an prometheus api client v1
 func NewAPIClientV1(address *url.URL) (v1.API, error) {
-	baseTransport := http.DefaultTransport.(*http.Transport).Clone()
-	baseTransport.TLSClientConfig = &tls.Config{InsecureSkipVerify: InsecureSkipVerify}
-
 	interceptedTransport := &prometheusInterceptor{
-		next: baseTransport,
+		next: sharedTransport(InsecureSkipVerify),
 	}
 
 	httpClient := &http.Client{
@@ -94,11 +130,8 @@ func NewAPIClientV1(address *url.URL) (v1.API, error) {
 
 // DoAPIRequest does the http handling for an api request
 func DoAPIRequest(ctx context.Context, url *url.URL) ([]byte, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: InsecureSkipVerify}
-
 	httpClient := &http.Client{
-		Transport: transport,
+		Transport: sharedTransport(InsecureSkipVerify),
 	}
 
 	if len(Cookies) > 0 {

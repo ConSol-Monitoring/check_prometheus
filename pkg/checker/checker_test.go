@@ -3,10 +3,12 @@ package checker
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,7 +60,16 @@ func TestCheckMainWritesQueryOutputToStdout(t *testing.T) {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","job":"prometheus"},"value":[%d,"1"]}]}}`, time.Now().Unix())
+		fmt.Fprintf(w, `{
+			"status":"success",
+			"data":{
+				"resultType":"vector",
+				"result":[{
+					"metric":{"__name__":"up","job":"prometheus"},
+					"value":[%d,"1"]
+				}]
+			}
+		}`, time.Now().Unix())
 	}))
 	t.Cleanup(server.Close)
 
@@ -85,5 +96,38 @@ func TestCheckMainWritesQueryOutputToStdout(t *testing.T) {
 	}
 	if !strings.Contains(got, "'{__name__=\"up\", job=\"prometheus\"}'=1") {
 		t.Fatalf("stdout %q does not contain perfdata output", got)
+	}
+}
+
+func TestCheckReusesPrometheusConnection(t *testing.T) {
+	helper.CloseIdleConnections()
+	t.Cleanup(helper.CloseIdleConnections)
+
+	var newConnections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","job":"prometheus"},"value":[%d,"1"]}]}}`, time.Now().Unix())
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConnections.Add(1)
+		}
+	}
+	server.Start()
+	t.Cleanup(server.Close)
+
+	args := []string{"check_prometheus", "m", "q", "--address", server.URL, "-q", "up"}
+	for range 2 {
+		state, _, _, err := Check(args)
+		if err != nil {
+			t.Fatalf("check failed: %v", err)
+		}
+		if state != check_x.OK {
+			t.Fatalf("check returned %s, want %s", state.Name, check_x.OK.Name)
+		}
+	}
+
+	if got := newConnections.Load(); got != 1 {
+		t.Fatalf("created %d connections, want 1 reused connection", got)
 	}
 }
