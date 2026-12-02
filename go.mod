@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/consol-monitoring/check_x v0.0.0-20260709081430-c4562508a464
 	github.com/prometheus/client_golang v1.25.0
-	github.com/prometheus/common v0.72.0
+	github.com/prometheus/common v0.74.0
 	github.com/urfave/cli/v3 v3.14.0
 )
 

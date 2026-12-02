@@ -1,3 +1,7 @@
+# 0.0.9 - 02.12.2026
+- reuse transports for HTTP connections to Prometheus.
+- update dependencies.
+
 # 0.0.8 - 09.10.2026
 - update dependencies
 
